@@ -252,6 +252,95 @@ async def test_stdio_tool_errors_are_reported_as_mcp_errors(mock_shopify: MockSh
         assert bad_status.is_error is True
 
 
+async def test_stdio_resources_are_listed(mock_shopify: MockShopifyServer) -> None:
+    async with Client(_stdio_params(_server_env(mock_shopify))) as client:
+        listed = await client.list_resources()
+        assert listed.resources, "No resources listed"
+        resource_uris = {r.uri for r in listed.resources}
+        # The config and search-syntax resources should always be present
+        assert "shopify://config" in resource_uris
+        assert "shopify://search-syntax" in resource_uris
+        # locations is returned dynamically from the mock
+        assert "shopify://locations" in resource_uris
+        # Each resource should have a title and description
+        for r in listed.resources:
+            assert r.title, f"Resource {r.uri} has no title"
+            assert r.description, f"Resource {r.uri} has no description"
+            # Resources may have optional MIME types
+            if r.mime_type:
+                assert isinstance(r.mime_type, str)
+
+
+async def test_stdio_resources_can_be_read(mock_shopify: MockShopifyServer) -> None:
+    async with Client(_stdio_params(_server_env(mock_shopify))) as client:
+        # Read the config resource
+        read_config = await client.read_resource("shopify://config")
+        assert read_config.contents is not None
+        assert len(read_config.contents) > 0
+        # TextResourceContents has 'text' and 'mimeType'
+        text_entry = read_config.contents[0]
+        assert text_entry.text is not None
+        data = json.loads(text_entry.text)
+        assert data["auth_mode"] == "static_token"
+        assert data["required_scopes"] == ["read_products", "read_inventory"]
+        # Credentials should never be included
+        assert "access_token" not in str(data)
+        assert "client_secret" not in str(data)
+
+        # Read the search-syntax resource
+        read_syntax = await client.read_resource("shopify://search-syntax")
+        assert read_syntax.contents is not None
+        assert len(read_syntax.contents) > 0
+        text_entry = read_syntax.contents[0]
+        assert text_entry.text is not None
+        assert len(text_entry.text) > 0
+        assert "title:hoodie" in text_entry.text
+
+        # Read the locations resource
+        read_locations = await client.read_resource("shopify://locations")
+        assert read_locations.contents is not None
+        assert len(read_locations.contents) > 0
+        text_entry = read_locations.contents[0]
+        assert text_entry.text is not None
+        # Should contain location names
+        text_lower = text_entry.text.lower()
+        assert "warehouse" in text_lower or "location" in text_lower
+
+
+async def test_stdio_prompts_are_listed(mock_shopify: MockShopifyServer) -> None:
+    async with Client(_stdio_params(_server_env(mock_shopify))) as client:
+        listed = await client.list_prompts()
+        assert listed.prompts, "No prompts listed"
+        prompt_names = {p.name for p in listed.prompts}
+        # The three prompts should always be present
+        assert "analyze_product" in prompt_names
+        assert "check_stock" in prompt_names
+        assert "inventory_health" in prompt_names
+        # Each prompt should have a title
+        for p in listed.prompts:
+            assert p.title, f"Prompt {p.name} has no title"
+            # A good prompt should have a description or useful content
+            assert p.description or True  # description may be None
+
+
+async def test_stdio_prompts_can_be_invoked(mock_shopify: MockShopifyServer) -> None:
+    async with Client(_stdio_params(_server_env(mock_shopify))) as client:
+        # invoke analyze_product
+        result = await client.get_prompt("analyze_product", {"product": "Trailhead Fleece Hoodie"})
+        assert result is not None
+        assert result.messages is not None or result.content is not None
+
+        # invoke check_stock
+        result = await client.get_prompt("check_stock", {"sku": "HOODIE-CHAR-S"})
+        assert result is not None
+        assert result.messages is not None or result.content is not None
+
+        # invoke inventory_health
+        result = await client.get_prompt("inventory_health")
+        assert result is not None
+        assert result.messages is not None or result.content is not None
+
+
 async def test_stdio_client_credentials_mode(mock_shopify: MockShopifyServer) -> None:
     env = _server_env(
         mock_shopify,

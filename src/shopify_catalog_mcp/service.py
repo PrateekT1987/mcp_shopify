@@ -12,6 +12,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from .client import ShopifyClient
+from .config import Settings
 from .errors import ConfigError, InputError, NotFoundError, ShopifyMCPError
 
 REQUIRED_SCOPES = ("read_products", "read_inventory")
@@ -424,6 +425,11 @@ class CatalogService:
     def __init__(self, client: ShopifyClient) -> None:
         self._client = client
         self._settings = client.settings
+
+    @property
+    def settings(self) -> Settings:
+        """Runtime settings (secret fields are never included by callers)."""
+        return self._settings
 
     async def search_products(
         self,

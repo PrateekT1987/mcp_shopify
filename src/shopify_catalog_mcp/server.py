@@ -22,6 +22,8 @@ from .service import (
     CatalogService,
 )
 
+EXPECTED_TOOLS = ("search_products", "get_product", "get_inventory", "list_locations")
+
 SERVER_INSTRUCTIONS = """\
 Read-only Shopify catalog and inventory lookup for this store.
 
@@ -36,6 +38,35 @@ any other Shopify resource. Prices are decimal strings in the `currency` shown
 on each result. Variant `stock_status` is one of: in_stock, out_of_stock,
 backorder, or not_tracked (inventory is not tracked, so rely on
 `available_for_sale`)."""
+
+SEARCH_SYNTAX_GUIDE = """\
+# Shopify product search syntax (search_products `query`)
+
+Free text searches match title, description, tags, and more, for example:
+    hoodie
+    fleece hoodie
+
+Shopify search filters can be combined with AND / OR / NOT and parentheses:
+
+- title:...        product title, e.g. title:hoodie
+- product_type:...  e.g. product_type:"Water bottle"
+- vendor:...       e.g. vendor:Northwind
+- tag:...           e.g. tag:winter
+- sku:...          exact variant SKU, e.g. sku:HOODIE-CHAR-S
+- handle:...       product handle, e.g. handle:trailhead-fleece-hoodie
+- variant_title:...  e.g. variant_title:"Small"
+
+Tips:
+- Quote values containing spaces: tag:"snow gear".
+- Combine filters and text: title:hoodie AND tag:winter.
+- Prefix matching uses a trailing asterisk: title:hood*.
+- Search is case-insensitive for filter values.
+- The `status` argument (active/draft/archived/unlisted/all) is applied
+  separately from this query; `status:active` is added automatically unless
+  you choose otherwise.
+
+Reference: https://shopify.dev/docs/api/admin-graphql/latest/queries/products
+"""
 
 _READ_ONLY = ToolAnnotations(
     read_only_hint=True,
@@ -238,6 +269,159 @@ def build_server(service: CatalogService) -> MCPServer:
         as `location_id` to get_inventory to filter stock to that location.
         """
         return await _call(service.list_locations(limit=limit, cursor=cursor))
+
+    # ------------------------------------------------------------------
+    # Resources (read-only context the client can browse or attach)
+    # ------------------------------------------------------------------
+
+    @mcp.resource(
+        "shopify://config",
+        name="shop-config",
+        title="Shop connection configuration",
+        description=(
+            "Non-secret summary of this server's Shopify connection: store domain, "
+            "API version, auth mode, required scopes, and available tools. "
+            "Credentials are never included."
+        ),
+        mime_type="application/json",
+    )
+    async def shop_config() -> dict[str, Any]:
+        """Current store connection details, without any secrets."""
+        settings = service.settings
+        return {
+            "server": {
+                "name": "shopify-catalog",
+                "version": __version__,
+                "transport": settings.transport,
+                "read_only": True,
+            },
+            "store": {
+                "shop_domain": settings.shop_domain or None,
+                "api_version": settings.api_version,
+                "credentials_configured": settings.auth_mode is not None,
+            },
+            "auth_mode": settings.auth_mode,
+            "required_scopes": ["read_products", "read_inventory"],
+            "tools": sorted(EXPECTED_TOOLS),
+            "resources": ["shopify://config", "shopify://search-syntax", "shopify://locations"],
+            "notes": (
+                "This server is read-only: it can look up products and stock but cannot "
+                "create or modify products, inventory, orders, or any other Shopify resource."
+            ),
+        }
+
+    @mcp.resource(
+        "shopify://search-syntax",
+        name="search-syntax",
+        title="Product search syntax guide",
+        description="How to write search_products queries: free text, Shopify search filters, and examples.",
+        mime_type="text/markdown",
+    )
+    async def search_syntax() -> str:
+        """Search syntax reference for the search_products tool."""
+        return SEARCH_SYNTAX_GUIDE
+
+    @mcp.resource(
+        "shopify://locations",
+        name="store-locations",
+        title="Active inventory locations",
+        description="Current active inventory locations (ID, name, address, capabilities). Read-only.",
+        mime_type="application/json",
+    )
+    async def store_locations() -> dict[str, Any]:
+        """Active inventory locations, same data as the list_locations tool."""
+        return await _call(service.list_locations(limit=LOCATIONS_MAX_LIMIT))
+
+    # ------------------------------------------------------------------
+    # Prompts (guided workflows for common store questions)
+    # ------------------------------------------------------------------
+
+    @mcp.prompt(
+        title="Analyze a product",
+        description="Guide a full read-only analysis of one product: details, variants, pricing, and per-location stock.",
+    )
+    def analyze_product(
+        product: Annotated[
+            str,
+            Field(
+                description=(
+                    "Product ID (numeric or gid://shopify/Product/...), handle, or a storefront "
+                    "URL containing /products/<handle>."
+                ),
+                max_length=500,
+            ),
+        ],
+    ) -> list[dict[str, str]]:
+        """Analyze one product end to end (read-only)."""
+        return [
+            {
+                "role": "user",
+                "content": (
+                    f"Analyze the Shopify product identified by '{product}'.\n\n"
+                    "1. Call get_product with that product (by product_id or handle) to get its "
+                    "details, description, options, images, and variants.\n"
+                    "2. Call get_inventory with the product's ID to get per-location stock for its variants.\n"
+                    "3. Summarize: what the product is, its price range and compare-at prices, "
+                    "which variants are in_stock / out_of_stock / backorder / not_tracked (with "
+                    "quantities), how stock is spread across locations, and anything unusual "
+                    "(missing descriptions or images, variant count, etc.).\n"
+                    "Use only the read-only lookup tools; do not modify anything."
+                ),
+            }
+        ]
+
+    @mcp.prompt(
+        title="Check stock for a SKU",
+        description="Guide a stock lookup for one SKU: totals, per-location breakdown, and restock signals.",
+    )
+    def check_stock(
+        sku: Annotated[
+            str,
+            Field(description="Exact SKU to look up, for example HOODIE-CHAR-S.", max_length=100),
+        ],
+    ) -> list[dict[str, str]]:
+        """Check current stock for one SKU (read-only)."""
+        return [
+            {
+                "role": "user",
+                "content": (
+                    f"Check the current stock for SKU '{sku}' in this Shopify store.\n\n"
+                    "1. Call get_inventory with that SKU to get its total sellable quantity, "
+                    "stock_status, and per-location levels.\n"
+                    "2. If no exact match is found, say so and use search_products with "
+                    "sku:<value> or free text to suggest the closest real SKUs.\n"
+                    "3. Report: total available, whether it is in_stock / out_of_stock / "
+                    "backorder / not_tracked, the per-location breakdown (available, on_hand, "
+                    "committed, incoming), and whether incoming stock suggests a restock is on "
+                    "the way.\n"
+                    "Use only the read-only lookup tools; do not modify anything."
+                ),
+            }
+        ]
+
+    @mcp.prompt(
+        title="Inventory health check",
+        description="Guide a store-wide inventory review: surface out-of-stock, low-stock, and backordered variants.",
+    )
+    def inventory_health() -> list[dict[str, str]]:
+        """Review overall inventory health (read-only)."""
+        return [
+            {
+                "role": "user",
+                "content": (
+                    "Run an inventory health check on this Shopify store.\n\n"
+                    "1. Call list_locations to see where stock is held.\n"
+                    "2. Call search_products with status 'active' (use pagination to cover the "
+                    "catalog) and note each variant's stock_status and inventory_quantity.\n"
+                    "3. For variants that look out_of_stock or backordered, call get_inventory "
+                    "on the product for the per-location breakdown and any incoming quantities.\n"
+                    "4. Summarize: which products/variants are out of stock or low (quantities "
+                    "and locations), which are on backorder, which have incoming restocks, and "
+                    "which locations hold most of the stock. Highlight anything urgent.\n"
+                    "Use only the read-only lookup tools; do not modify anything."
+                ),
+            }
+        ]
 
     return mcp
 
