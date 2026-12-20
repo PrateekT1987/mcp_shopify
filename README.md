@@ -676,6 +676,14 @@ The suite (180 tests as checked in) is fully offline and covers:
 
 The tests never contact a real Shopify store; they use `httpx.MockTransport` and the local mock server in `mock_shopify.py`. `doctor` is the check that validates your real store.
 
+If you have access to a development store, we strongly recommend running:
+
+```bash
+.venv/bin/shopify-catalog-mcp doctor
+```
+
+and sharing the `"Result: READY"` output (with any sensitive data redacted) as proof the server works against a live store. This builds client confidence and confirms the `read_products`/`read_inventory` scopes are properly granted.
+
 ## Troubleshooting
 
 Run `doctor` first; its messages include the likely fix.
@@ -864,6 +872,14 @@ The suite (172 tests as checked in) is fully offline and covers:
 - **End-to-end MCP** (`tests/test_mcp_e2e.py`): real server over stdio and Streamable HTTP, tool list and read-only annotations, lookup flows, pagination, tool errors, client-credentials mode, HTTP 401/bearer auth, `doctor` exit codes and scope failures, and `demo --json`.
 
 The tests never contact a real Shopify store; they use `httpx.MockTransport` and the local mock server in `mock_shopify.py`. `doctor` is the check that validates your real store.
+
+If you have access to a development store, we strongly recommend running:
+
+```bash
+.venv/bin/shopify-catalog-mcp doctor
+```
+
+and sharing the `"Result: READY"` output (with any sensitive data redacted) as proof the server works against a live store. This builds client confidence and confirms the `read_products`/`read_inventory` scopes are properly granted.
 
 ## Troubleshooting
 
