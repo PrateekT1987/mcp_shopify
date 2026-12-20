@@ -1,0 +1,3 @@
+"""Read-only Shopify catalog and inventory MCP server."""
+
+__version__ = "0.1.0"

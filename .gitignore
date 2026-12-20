@@ -1,0 +1,19 @@
+# Local secrets - never commit this file
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+
+# Local logs / scratch
+*.log
+.DS_Store
